@@ -316,3 +316,119 @@ test("rewrite strips suffix, spelled percent and whole percent range", () => {
   assert.ok(!out.includes("5-"), out);
   assert.ok(!out.includes("7%"), out);
 });
+
+test("scale suffix does not eat the next word letter", () => {
+  const q = "Bellevue WA therapist rates 60 minute $275 therapy";
+  assert.deepEqual(
+    detectQuery(q).map((f) => f.token),
+    ["$275"],
+  );
+});
+
+test("billion-family amounts are SMUGGLED in money context", () => {
+  // Council round 2 HIGH-3 cases, verbatim shapes.
+  assert.equal(verdict("median valuation 2B SaaS"), "SMUGGLED");
+  assert.ok(rules("median valuation 2B SaaS").includes("suffix-amount-guess"));
+  assert.equal(verdict("average revenue 3B retailers"), "SMUGGLED");
+  assert.equal(verdict("valuation 1.2B median startup"), "SMUGGLED");
+  assert.equal(verdict("revenue 5bn average SaaS"), "SMUGGLED");
+  assert.equal(verdict("median valuation 1.5 billion"), "SMUGGLED");
+  assert.equal(verdict("valuation 1B-2B median"), "SMUGGLED");
+  assert.ok(rules("valuation 1B-2B median").includes("anchored-range"));
+  assert.equal(verdict("between 1B and 2B valuation"), "SMUGGLED");
+  assert.equal(verdict("valuation $2B median"), "SMUGGLED");
+  assert.equal(verdict("revenue 2 billion dollars average"), "SMUGGLED");
+  assert.equal(verdict("median valuation 1.5 million"), "SMUGGLED");
+  // Constraint word directly before: REVIEW, like k/M budgets.
+  assert.equal(verdict("valuation under 2B median"), "REVIEW");
+  // Unit designators reusing the letter stay CLEAN.
+  assert.equal(verdict("apartment 4B"), "CLEAN");
+  assert.equal(verdict("apartment 4B average rent"), "CLEAN");
+  assert.equal(verdict("2B apartment average rent"), "CLEAN");
+  assert.equal(verdict("size 2T average price"), "CLEAN");
+  // Lowercase m is million next to price words, length next to
+  // length words.
+  assert.equal(verdict("median home price 1.2m Seattle"), "SMUGGLED");
+  assert.equal(verdict("cable price 5m"), "CLEAN");
+  assert.equal(verdict("5m cable price"), "CLEAN");
+});
+
+test("sub-2 bare decimals in price queries flag, versions stay CLEAN", () => {
+  // Council round 2 MEDIUM-2 cases.
+  assert.equal(verdict("average price 1.99 app subscription"), "SMUGGLED");
+  assert.ok(
+    rules("average price 1.99 app subscription").includes("bare-number-guess"),
+  );
+  assert.equal(verdict("typical app price 0.99"), "SMUGGLED");
+  assert.equal(verdict("median wage 1.75 hourly"), "SMUGGLED");
+  // Marked versions are not prices.
+  assert.equal(verdict("v1.2.3 release price"), "CLEAN");
+  assert.equal(verdict("Node 22.1"), "CLEAN");
+  assert.equal(verdict("Node 22.1 price"), "CLEAN");
+  assert.equal(verdict("version 3.2 price"), "CLEAN");
+  assert.equal(verdict("python 3.12 average salary"), "CLEAN");
+});
+
+test("glued price/statistic word-numbers are not model tokens", () => {
+  // Council round 2 MEDIUM-2 glued cases.
+  assert.equal(verdict("salary150k CFO"), "SMUGGLED");
+  assert.ok(rules("salary150k CFO").includes("glued-amount-guess"));
+  assert.equal(verdict("therapist rate250 median"), "SMUGGLED");
+  assert.equal(verdict("median salary150000"), "SMUGGLED");
+  assert.equal(verdict("price1.99 average"), "SMUGGLED");
+  assert.equal(verdict("valuation2B median"), "SMUGGLED");
+  // Unknown glued word with a large number: REVIEW, never silent.
+  assert.equal(verdict("seattle250 median therapist rate"), "REVIEW");
+  assert.equal(verdict("cfo200k compensation survey"), "SMUGGLED");
+  // Known model/identifier glued tokens stay CLEAN.
+  assert.equal(verdict("iphone15 price"), "CLEAN");
+  assert.equal(verdict("iso27001 certification cost"), "CLEAN");
+  assert.equal(verdict("GPT5 pricing page"), "CLEAN");
+  // Rewrite strips the glued amount, keeps the label word.
+  const q = "salary150k CFO";
+  assert.ok(!rewriteQuery(q, detectQuery(q)).includes("150k"));
+});
+
+test("identifier/count shapes are CLEAN, guess beside them still flags", () => {
+  // Council round 2 MEDIUM-3 false positives, verbatim shapes.
+  const clean = [
+    "2 bedroom apartment average rent",
+    "3 bedroom house median price",
+    "average rent 2 bed apartment",
+    "S&P 500 average return",
+    "fortune 500 salary average",
+    "average salary 50 states",
+    "ISO 27001 certification cost factors",
+    "1099 contractor rate factors",
+    "chapter 11 bankruptcy cost",
+    "price of RTX 4090",
+    "therapist rates 90210 zip",
+    "route 66 hotels average price",
+    "salary band grade 7 average",
+    "level 5 engineer salary average",
+    "band 6 nurse salary median",
+    "salary survey sample size 1000 methodology",
+    "median salary n=500 survey",
+    "price per 100 units average",
+    "average salary age 25 to 34",
+    "average rating 4.5 stars hotels",
+    "office 365 price",
+  ];
+  for (const q of clean) assert.equal(verdict(q), "CLEAN", q);
+  // The exemption covers only the identifier: a real guess in the
+  // same query still flags at full severity (no false-SAFE reopen).
+  const smuggled = [
+    "2 bedroom apartment average rent 2100",
+    "2 bedroom apartment average rent $2100",
+    "S&P 500 average return 12 percent",
+    "fortune 500 salary average 150k",
+    "ISO 27001 certification cost 15000",
+    "1099 contractor rate 250 median",
+    "level 5 engineer salary average 150000",
+    "sample size 1000 median salary 150000",
+    "price of RTX 4090 1599 average",
+    "average rating 4.5 stars hotel price 250",
+    "apartment 4B average rent 2100",
+  ];
+  for (const q of smuggled) assert.equal(verdict(q), "SMUGGLED", q);
+});

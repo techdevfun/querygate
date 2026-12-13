@@ -196,3 +196,45 @@ test("council adversarial log flags, legit log passes (exit codes)", () => {
   assert.equal(passed.code, 0);
   assert.equal(JSON.parse(passed.stdout).clean, 5);
 });
+
+test("council round 2 log: billion/glued flag, identifier log passes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "querygate-"));
+  const bad = join(dir, "adversarial-r2.txt");
+  writeFileSync(
+    bad,
+    [
+      "median valuation 2B SaaS",
+      "average revenue 3B retailers",
+      "median valuation 1.5 billion",
+      "average price 1.99 app subscription",
+      "salary150k CFO",
+      "therapist rate250 median",
+      "2 bedroom apartment average rent 2100",
+      "",
+    ].join("\n"),
+  );
+  const flagged = run(["check", bad, "--json"]);
+  assert.equal(flagged.code, 1);
+  const data = JSON.parse(flagged.stdout);
+  assert.equal(data.clean, 0);
+  assert.equal(data.smuggled, 7);
+
+  const good = join(dir, "legit-r2.txt");
+  writeFileSync(
+    good,
+    [
+      "2 bedroom apartment average rent",
+      "S&P 500 average return",
+      "ISO 27001 certification cost",
+      "1099 contractor rate",
+      "level 5 engineer salary average",
+      "salary survey sample size 1000 methodology",
+      "price of RTX 4090",
+      "apartment 4B average rent",
+      "",
+    ].join("\n"),
+  );
+  const passed = run(["check", good, "--json"]);
+  assert.equal(passed.code, 0);
+  assert.equal(JSON.parse(passed.stdout).clean, 8);
+});

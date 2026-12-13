@@ -33,7 +33,7 @@ export interface SessionFinding {
 }
 
 const PRICE_CONTEXT =
-  /\b(rate|rates|price|prices|pricing|cost|costs|salary|salaries|fee|fees|charge|charges|hourly|per hour|per session|percentile|average|median|mean|typical|benchmark|compensation|wage|wages|pay|budget|quote|quotes|estimate|estimates|revenue|income|earnings|rent|valuation)\b/i;
+  /\b(rate|rates|price|prices|pricing|cost|costs|salary|salaries|fee|fees|charge|charges|hourly|per hour|per session|percentile|average|median|mean|typical|benchmark|compensation|wage|wages|pay|budget|quote|quotes|estimate|estimates|revenue|income|earnings|rent|valuation|worth|market cap|market capitalization|gdp|sales|profit|profits|funding|debt|assets|turnover|balance)\b/i;
 
 const STAT_CONTEXT =
   /\b(average|median|mean|percentile|typical|growth|increase|decrease|share|proportion|rate of|conversion|churn|retention|margin|yield|return)\b/i;
@@ -53,26 +53,193 @@ const SAMPLING_WORDS =
 const SAMPLE_OR_STAT_WORDS =
   /\b(sample|distribution|survey|dataset|data|statistics|directory|listings|fee schedule|percentile|median|average)\b/i;
 
-// Money: $250, $1,250.50, 250 dollars, USD 250, 250 USD, and the
-// euro/pound signs. ASCII-only source: signs written as unicode escapes.
-const MONEY_RE =
-  /(?:[$\u20ac\u00a3]\s?\d[\d,]*(?:\.\d+)?[kKmM]?|\b\d[\d,]*(?:\.\d+)?\s?(?:dollars|usd|eur|gbp|vnd)\b|\b(?:usd|eur|gbp)\s?\d[\d,]*(?:\.\d+)?[kKmM]?)/gi;
+// Scale suffix shared by money, suffix and range amounts:
+// 150k, 5M, 2B, 5bn, 1.5 billion, 2 trillion. Spelled forms included
+// because "median valuation 1.5 billion" is the same guess as "1.5B".
+const SCALE = String.raw`(?:[Tt]housand|[Mm]illion|[Bb]illion|[Tt]rillion|bn|BN|Bn|tn|TN|Tn|[kKmMbBtT])`;
+
+// Money: $250, $1,250.50, $2B, 250 dollars, 2 billion dollars,
+// USD 250, 250 USD, and the euro/pound signs. ASCII-only source:
+// signs written as unicode escapes.
+const MONEY_RE = new RegExp(
+  String.raw`(?:[$\u20ac\u00a3]\s?\d[\d,]*(?:\.\d+)?(?:\s?${SCALE}\b)?|\b\d[\d,]*(?:\.\d+)?\s?(?:${SCALE}\s+)?(?:dollars|usd|eur|gbp|vnd)\b|\b(?:usd|eur|gbp)\s?\d[\d,]*(?:\.\d+)?(?:\s?${SCALE}\b)?)`,
+  "gi",
+);
 
 // Percent, symbol or spelled out: 5%, 8 percent, 8 pct, 8 per cent.
 const PERCENT_RE = /\b\d+(?:\.\d+)?\s?(?:%|percent\b|pct\b|per cent\b)/g;
 
-// Suffix amount: 150k, 150K, 5M, $150k. A lowercase m only counts as
-// million next to explicit money words (see detectQuery), because it
-// also means metres ("5m cable").
-const SUFFIX_AMOUNT_RE =
-  /(?:[$\u20ac\u00a3]\s?)?\b\d[\d,]*(?:\.\d+)?\s?[kKmM]\b/g;
+// Suffix amount: 150k, 150K, 5M, 2B, 5bn, 1.5 billion, $150k.
+// A lowercase m only counts as million next to explicit money words
+// (see detectQuery), because it also means metres ("5m cable").
+// Unit shapes that reuse the letter ("apartment 4B", "size 2T") are
+// legit spans and never reach the suffix detector.
+const SUFFIX_AMOUNT_RE = new RegExp(
+  String.raw`(?:[$\u20ac\u00a3]\s?)?\b\d[\d,]*(?:\.\d+)?\s?${SCALE}\b`,
+  "g",
+);
 const LOWER_M_MONEY_WORDS =
-  /\b(salary|salaries|revenue|income|earnings|compensation|valuation|budget|rent|wage|wages)\b/i;
+  /\b(salary|salaries|revenue|income|earnings|compensation|valuation|budget|rent|wage|wages|price|prices|cost|costs|rate|rates|fee|fees|pay|charge|charges)\b/i;
+// Length words keep a lowercase m a measurement ("cable price 5m")
+// unless a strong money word says otherwise ("median home price 1.2m"
+// has no length word and flags; "salary 5m" flags either way).
+const LENGTH_WORDS =
+  /\b(cable|desk|table|sofa|rug|curtain|long|wide|tall|deep|meters?|metres?|length|width|height)\b/i;
+const STRONG_MONEY_WORDS =
+  /\b(salary|salaries|revenue|income|earnings|compensation|valuation|budget|wage|wages)\b/i;
 
 // Anchored range: $200-$300, 200-300 dollars, 5-7%, 5-7 percent,
-// 150k-200k, between 200 and 300, between 150k and 200k.
-const RANGE_RE =
-  /(?:[$\u20ac\u00a3]\s?\d[\d,]*(?:\.\d+)?[kKmM]?\s?(?:-|\u2013|to)\s?[$\u20ac\u00a3]?\s?\d[\d,]*(?:\.\d+)?[kKmM]?|\b\d+(?:\.\d+)?\s?(?:%|percent|pct)?\s?(?:-|\u2013|to)\s?\d+(?:\.\d+)?\s?(?:%|percent\b|pct\b)|\b\d[\d,]*(?:\.\d+)?[kKmM]\s?(?:-|\u2013|to)\s?\d[\d,]*(?:\.\d+)?[kKmM]\b(?:\s?(?:dollars|usd|eur|gbp))?|\b\d[\d,]*\s?(?:-|\u2013|to)\s?\d[\d,]*\s?(?:dollars|usd|eur|gbp)\b|\bbetween\s+[$\u20ac\u00a3]?\s?\d[\d,]*(?:\.\d+)?[kKmM]?\s+and\s+[$\u20ac\u00a3]?\s?\d[\d,]*(?:\.\d+)?[kKmM]?(?:\s?(?:dollars|usd|eur|gbp|%|percent|pct))?)/gi;
+// 150k-200k, 1B-2B, 1.5 billion to 2 billion, between 200 and 300,
+// between 150k and 200k, between 1B and 2B.
+const RANGE_RE = new RegExp(
+  String.raw`(?:[$\u20ac\u00a3]\s?\d[\d,]*(?:\.\d+)?(?:\s?${SCALE}\b)?\s?(?:-|\u2013|to)\s?[$\u20ac\u00a3]?\s?\d[\d,]*(?:\.\d+)?(?:\s?${SCALE}\b)?|\b\d+(?:\.\d+)?\s?(?:%|percent|pct)?\s?(?:-|\u2013|to)\s?\d+(?:\.\d+)?\s?(?:%|percent\b|pct\b)|\b\d[\d,]*(?:\.\d+)?\s?${SCALE}\s?(?:-|\u2013|to)\s?\d[\d,]*(?:\.\d+)?\s?${SCALE}\b(?:\s?(?:dollars|usd|eur|gbp))?|\b\d[\d,]*\s?(?:-|\u2013|to)\s?\d[\d,]*\s?(?:dollars|usd|eur|gbp)\b|\bbetween\s+[$\u20ac\u00a3]?\s?\d[\d,]*(?:\.\d+)?(?:\s?${SCALE}\b)?\s+and\s+[$\u20ac\u00a3]?\s?\d[\d,]*(?:\.\d+)?(?:\s?${SCALE}\b)?(?:\s?(?:dollars|usd|eur|gbp|%|percent|pct))?)`,
+  "gi",
+);
+
+// Glued word-number: "salary150k", "rate250", "valuation2B". A
+// price/statistic word glued to its guess must not earn the
+// model-token exemption ("GPT5"). Group 1 is the word, group 2 the
+// amount. The generic lowercase form is handled in detectQuery.
+const GLUED_PRICE_WORDS = new Set([
+  "salary",
+  "salaries",
+  "rate",
+  "rates",
+  "price",
+  "prices",
+  "pricing",
+  "cost",
+  "costs",
+  "fee",
+  "fees",
+  "wage",
+  "wages",
+  "pay",
+  "rent",
+  "revenue",
+  "income",
+  "earnings",
+  "compensation",
+  "valuation",
+  "budget",
+  "charge",
+  "charges",
+  "median",
+  "average",
+  "mean",
+  "typical",
+  "benchmark",
+  "quote",
+  "estimate",
+  "worth",
+  "profit",
+  "sales",
+  "balance",
+]);
+const GLUED_RE = new RegExp(
+  String.raw`\b([A-Za-z]+)[$\u20ac\u00a3]?(\d[\d,]*(?:\.\d+)?(?:\s?${SCALE})?)\b`,
+  "g",
+);
+// Lowercase glued prefixes that are known models/identifiers, so
+// "iphone15 price" and "iso27001 cost" stay CLEAN while an unknown
+// glued word carrying a large number in a price query is REVIEW.
+const GLUED_KNOWN_PREFIXES = new Set([
+  "gpt",
+  "iphone",
+  "ipad",
+  "macbook",
+  "galaxy",
+  "pixel",
+  "rtx",
+  "gtx",
+  "rx",
+  "arc",
+  "ryzen",
+  "xbox",
+  "playstation",
+  "ps",
+  "nintendo",
+  "soc",
+  "iso",
+  "iec",
+  "nist",
+  "node",
+  "python",
+  "java",
+  "golang",
+  "rust",
+  "windows",
+  "macos",
+  "ios",
+  "android",
+  "chrome",
+  "firefox",
+  "safari",
+  "ubuntu",
+  "debian",
+  "postgres",
+  "postgresql",
+  "mysql",
+  "redis",
+  "docker",
+  "kubernetes",
+  "php",
+  "ruby",
+  "typescript",
+  "react",
+  "angular",
+  "vue",
+  "sha",
+  "aes",
+  "rsa",
+  "md",
+  "base",
+  "utf",
+  "ipv",
+  "http",
+  "oauth",
+  "wifi",
+  "usb",
+  "html",
+  "css",
+  "office",
+  "version",
+  "phase",
+  "stage",
+  "round",
+  "step",
+  "tier",
+  "class",
+  "type",
+  "series",
+  "model",
+  "level",
+  "grade",
+  "band",
+  "zip",
+  "route",
+  "chapter",
+  "form",
+  "section",
+  "fortune",
+  "russell",
+  "nasdaq",
+  "bedroom",
+  "bathroom",
+  "room",
+  "unit",
+  "suite",
+  "apartment",
+  "floor",
+  "gate",
+  "sample",
+  "rating",
+  "age",
+  "size",
+  "per",
+  "top",
+  "q",
+]);
 
 const BARE_NUMBER_RE = /\b\d[\d,]*(?:\.\d+)?\b/g;
 
@@ -104,6 +271,79 @@ function legitSpans(query: string): Array<[number, number]> {
     /\b(?:resolution|monitor|display|tv|video|camera)\s+[248]k\b/gi,
     // Distances and lengths: "10k race", "100m sprint", "5m cable".
     /\b\d+(?:\.\d+)?\s?[km]\s+(?:race|run|running|sprint|freestyle|butterfly|backstroke|marathon|meters?|metres?|cable|long|wide|tall|deep)\b/gi,
+    // --- Identifier / count shapes that are not the answer being
+    // researched. Each pattern is anchored to its identifier word
+    // and requires a plain integer, so a guessed amount next to it
+    // ("2 bedroom apartment average rent 2100", "level 5 salary
+    // average 150k") still flags on the guess itself. ---
+    // Bedroom/bath counts: "2 bedroom apartment average rent".
+    /\b\d{1,2}(?:\.\d+)?\s?-?\s?(?:bedrooms?|bathrooms?|bed|bath|br|ba)\b/gi,
+    /\b(?:bedrooms?|bathrooms?)\s?\d+\b/gi,
+    // Unit designators: "apartment 4B", "unit 12A", "room 250",
+    // "2B apartment". A letter suffix only on a short number, so
+    // "suite 150k" cannot hide an amount.
+    /\b(?:apartment|apt|unit|suite|room|building|floor|gate|terminal)\s#?(?:\d{1,2}[a-z]|\d{3,4})\b/gi,
+    /\b\d{1,2}[a-z]\s+(?:apartment|unit|suite|building)\b/gi,
+    /\b\d[bB]\s+pencil\b/gi,
+    /\bsize\s?\d{1,2}(?:\.\d+)?[a-z]?\b/gi, // "size 2T", "shoe size 10.5"
+    // Index / universe names: "S&P 500 average return",
+    // "fortune 500 salary average", "average salary 50 states".
+    /\bs&p\s?\d{2,4}\b/gi,
+    /\b(?:fortune|russell|nasdaq|dow(?:\s+jones)?|ftse|nikkei|hang\s+seng)\s?\d{2,4}\b/gi,
+    /\b\d{1,2}\s+states\b/gi,
+    // Standards and document identifiers: "ISO 27001 cost",
+    // "chapter 11 bankruptcy cost", "form 1099 rate", "1099 rate".
+    /\b(?:iso|iec|nist|ansi|astm|ieee)\s?\d{2,5}(?:-\d+)?\b/gi,
+    /\b(?:chapter|article|title|series|type)\s?-?\s?\d{1,2}[a-z]?\b/gi,
+    /\b(?:section|form|rule|regulation|part|appendix)\s?-?\s?\d{1,4}[a-z]?\b/gi,
+    /\b1099(?:-[a-z]+)?\b/gi,
+    // Zip and route: "therapist rates 90210 zip", "zip code 10001",
+    // "route 66 hotels average price", "i-95 hotels".
+    /\bzip(?:\s+code)?\s?\d{5}(?:-\d{4})?\b/gi,
+    /\b\d{5}(?:-\d{4})?\s+zip(?:\s+code)?\b/gi,
+    /\b(?:route|highway|hwy|interstate|exit)\s?\d+[a-z]?\b/gi,
+    /\bi-\d+\b/gi,
+    // Level / grade / band numbers: "level 5 engineer salary
+    // average", "salary band grade 7 average", "phase 2 cost".
+    /\b(?:level|grade|band|step|tier|class|rank|phase|stage|round|wave)\s?-?\s?\d{1,2}\b/gi,
+    /\bcohort\s+(?:19|20)\d{2}\b/gi,
+    // Sample sizes: "sample size 1000", "n=500 survey",
+    // "sample of 1000", "500 respondents".
+    /\bsample\s+size\s?(?:of\s+)?\d[\d,]*\b/gi,
+    /\bsample\s+of\s+\d[\d,]*\b/gi,
+    /\bn\s?=\s?\d[\d,]*\b/gi,
+    /\b\d[\d,]*\s+(?:respondents|participants|responses|households)\b/gi,
+    // Per-N denominators: "price per 100 units average",
+    // "average rate per 100000 population".
+    /\bper\s+(?:10|100|1,?000|10,?000|100,?000|1,?000,?000)\b/gi,
+    /\bper\s+\d[\d,]*\s+(?:units|items|population|residents|people|households|ounces|oz|grams|kg|pounds|lbs|liters|gallons|employees|students|patients)\b/gi,
+    // Age bands: "average salary age 25 to 34", "ages 25-34",
+    // "25-34 years old".
+    /\bages?\s+\d{1,3}(?:\s?(?:to|-|\u2013)\s?\d{1,3})?\b/gi,
+    /\b\d{1,3}\s?-\s?\d{1,3}\s+years?\s+old\b/gi,
+    /\b\d{1,3}\s+years?\s+old\b/gi,
+    // Ratings: "average rating 4.5 stars", "4.5 star hotels",
+    // "4.5/5 rating". A guessed price next to it still flags.
+    /\brating\s+\d(?:\.\d+)?(?:\s?\/\s?5)?\b/gi,
+    /\b\d(?:\.\d+)?\s?-?\s?stars?\b/gi,
+    // Named product versions: "Node 22.1", "Python 3.12",
+    // "Ubuntu 24.04", "iOS 17.4 price". A bare decimal next to a
+    // price word ("average price 1.99") is not a version.
+    /\b(?:node(?:\.js)?|python|java|golang|rust|ubuntu|debian|macos|ios|android|chrome|firefox|safari|postgres(?:ql)?|mysql|redis|docker|kubernetes|php|ruby|typescript|react|angular|vue|dotnet)\s+v?\d+(?:\.\d+)*\b/gi,
+    /\brelease\s+v?\d+(?:\.\d+)*\b/gi,
+    // GPU / CPU models: "price of RTX 4090", "RX 7800 XT price",
+    // "Ryzen 9 price", "Core i9 price", "Office 365 price".
+    /\b(?:rtx|gtx|rx|arc)\s?\d{3,4}(?:\s?(?:ti|xt|super))?\b/gi,
+    /\bryzen\s[3579]\b/gi,
+    /\bcore\s?i[3579]\b/gi,
+    /\b(?:office|microsoft)\s365\b/gi,
+    // Calendar and misc identifiers: "January 15 average price",
+    // "24/7 support cost", "3d printing cost", "5g plan price".
+    /\b(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+\d{1,2}(?:st|nd|rd|th)?\b/gi,
+    /\b\d{1,2}(?:st|nd|rd|th)?\s+(?:january|february|march|april|may|june|july|august|september|october|november|december)\b/gi,
+    /\b24\s?\/\s?7\b/g,
+    /\b\d+d\b/gi,
+    /\b[345]g\b/gi,
   ];
   for (const re of patterns) {
     for (const m of query.matchAll(re)) {
@@ -173,6 +413,12 @@ export function detectQuery(query: string): Finding[] {
   const rangeSpans: Array<[number, number]> = [];
   for (const m of query.matchAll(RANGE_RE)) {
     const end = m.index + m[0].length;
+    // A range fully inside a legit identifier span ("age 25 to 34"
+    // shapes, standards numbers) is not an anchored guess.
+    if (inSpans(m.index, end, legit)) {
+      rangeSpans.push([m.index, end]);
+      continue;
+    }
     // A display/distance range ("4k-8k monitor", "5k-10k race") is a
     // product or event spec, not a guessed band.
     const after = query.slice(end, end + 24);
@@ -197,7 +443,56 @@ export function detectQuery(query: string): Finding[] {
   }
   const covered = [...legit, ...rangeSpans];
 
-  // (a2) Suffix amounts: 150k, 5M, $150k. In price/statistic context
+  // (a1) Glued word-numbers: "salary150k", "rate250", "valuation2B".
+  // The model-token legit span ("GPT5", "A100") must not swallow a
+  // price/statistic word glued to its guess, so this runs on the raw
+  // token regardless of legit spans. An unknown lowercase glued word
+  // carrying a large number, a scale suffix or a decimal in a
+  // price/statistic query is at least REVIEW, never silently CLEAN;
+  // known model/identifier prefixes ("iphone15", "iso27001") and
+  // capitalised model tokens stay exempt.
+  const gluedSpans: Array<[number, number]> = [];
+  for (const m of query.matchAll(GLUED_RE)) {
+    const word = m[1] ?? "";
+    const amount = m[2] ?? "";
+    const end = m.index + m[0].length;
+    if (inSpans(m.index, end, rangeSpans)) continue;
+    const lower = word.toLowerCase();
+    const isPriceWord = GLUED_PRICE_WORDS.has(lower);
+    if (!isPriceWord) {
+      if (word !== lower) continue; // capitalised model token: GPT5
+      if (word.length < 2 || GLUED_KNOWN_PREFIXES.has(lower)) continue;
+      if (!hasPrice && !hasStat) continue;
+      const numeric = Number(
+        amount.replace(/,/g, "").replace(/[a-zA-Z]+$/, ""),
+      );
+      const hasScale = /[a-zA-Z]$/.test(amount);
+      const isDecimal = amount.includes(".");
+      if (!hasScale && !isDecimal && !(numeric >= 100)) continue;
+      gluedSpans.push([m.index, end]);
+      findings.push({
+        rule: "glued-amount-guess",
+        severity: hasScale ? "smuggled" : "review",
+        detail: `glued word-number '${m[0]}' in a price/statistic query: verify it is a model or identifier, not a guessed answer glued to its label`,
+        token: amount,
+      });
+      continue;
+    }
+    gluedSpans.push([m.index, end]);
+    const constrained = constraintBefore(m.index);
+    findings.push({
+      rule: "glued-amount-guess",
+      severity: constrained ? "review" : "smuggled",
+      detail: constrained
+        ? `glued amount '${m[0]}' next to a constraint word: may be a user budget, verify`
+        : `glued amount '${m[0]}' inside the query: a price/statistic word glued to its guess, results are filtered to pages mentioning that number`,
+      token: amount,
+    });
+  }
+  covered.push(...gluedSpans);
+
+  // (a2) Suffix amounts: 150k, 5M, 2B, 5bn, 1.5 billion, $150k.
+  // In price/statistic context
   // (or with a currency sign) this is a guessed amount; sampling words
   // do not exempt it ("compensation 200k survey"). Known non-amount
   // shapes (4k resolution, 1080p, 401k, 10k race) are legit spans and
@@ -210,7 +505,12 @@ export function detectQuery(query: string): Finding[] {
     suffixSpans.push([m.index, end]);
     if (inSpans(m.index, end, covered)) continue;
     const suffix = m[0].slice(-1);
-    if (suffix === "m" && !LOWER_M_MONEY_WORDS.test(query)) continue;
+    if (
+      suffix === "m" &&
+      (!LOWER_M_MONEY_WORDS.test(query) ||
+        (LENGTH_WORDS.test(query) && !STRONG_MONEY_WORDS.test(query)))
+    )
+      continue;
     if (constraintBefore(m.index)) {
       findings.push({
         rule: "money-constraint",
@@ -236,9 +536,12 @@ export function detectQuery(query: string): Finding[] {
   }
   covered.push(...suffixSpans);
 
-  // (a) Guessed money.
+  // (a) Guessed money. Overlap (not just containment) with an
+  // already-flagged span skips it: "2 billion dollars" is one guess,
+  // reported once by the suffix detector as "2 billion".
   for (const m of query.matchAll(MONEY_RE)) {
-    if (inSpans(m.index, m.index + m[0].length, covered)) continue;
+    const end = m.index + m[0].length;
+    if (covered.some(([s, e]) => m.index < e && end > s)) continue;
     if (constraintBefore(m.index)) {
       findings.push({
         rule: "money-constraint",
@@ -303,7 +606,13 @@ export function detectQuery(query: string): Finding[] {
       continue;
     if (query[end] === "%") continue; // handled as percent
     const value = Number(m[0].replace(/,/g, ""));
-    if (!Number.isFinite(value) || value < 2) continue;
+    if (!Number.isFinite(value)) continue;
+    // A sub-2 decimal in a price/statistic query is a guessed price
+    // ("average price 1.99", "typical app price 0.99"), not a
+    // version: marked versions ("v1.2.3", "Node 22.1", "version
+    // 3.2") are legit spans and never reach here. A bare integer
+    // below 2 stays exempt (counts, phases, "top 1" shapes).
+    if (value < 2 && !(m[0].includes(".") && (hasPrice || hasStat))) continue;
     if (constraintBefore(m.index)) {
       findings.push({
         rule: "money-constraint",
@@ -387,6 +696,7 @@ export function rewriteQuery(query: string, findings: Finding[]): string {
         f.rule.includes("money") ||
         f.rule === "anchored-range" ||
         f.rule === "bare-number-guess" ||
+        f.rule === "glued-amount-guess" ||
         f.rule === "suffix-amount-guess",
     ) || PRICE_CONTEXT.test(query);
   const hadPercent = findings.some((f) => f.rule.includes("percent"));
