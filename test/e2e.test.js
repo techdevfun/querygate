@@ -155,3 +155,44 @@ test("init writes sample log and config, then check runs on it", () => {
   const again = run(["init", dir, "--json"]);
   assert.equal(JSON.parse(again.stdout).skipped.length, 2);
 });
+
+test("council adversarial log flags, legit log passes (exit codes)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "querygate-"));
+  const bad = join(dir, "adversarial.txt");
+  writeFileSync(
+    bad,
+    [
+      "median therapist rate 250",
+      "therapist rates sample 250 Seattle",
+      "salary 150k fractional CFO",
+      "CFO salary 150k-200k",
+      "revenue 5M average SaaS",
+      "median rent increase 8 percent Seattle",
+      "average salary under 100000",
+      "therapist rates under $100 Seattle",
+      "",
+    ].join("\n"),
+  );
+  const flagged = run(["check", bad, "--json"]);
+  assert.equal(flagged.code, 1);
+  const data = JSON.parse(flagged.stdout);
+  assert.equal(data.clean, 0);
+  assert.equal(data.smuggled, 6);
+  assert.equal(data.review, 2);
+
+  const good = join(dir, "legit.txt");
+  writeFileSync(
+    good,
+    [
+      "95th percentile therapist rates Seattle",
+      "4k resolution monitor",
+      "1080p monitor price",
+      "GPT5 pricing page",
+      "Seattle therapist hourly rates survey data 2026",
+      "",
+    ].join("\n"),
+  );
+  const passed = run(["check", good, "--json"]);
+  assert.equal(passed.code, 0);
+  assert.equal(JSON.parse(passed.stdout).clean, 5);
+});

@@ -228,3 +228,91 @@ test("allowlist pattern removes zip codes", () => {
   assert.equal(hits.length, 1);
   assert.equal(verdictOf(detectQuery(cleaned)), "CLEAN");
 });
+
+test("statistic and sampling words do not exempt a bare guess", () => {
+  // Council HIGH-1 cases, verbatim shapes.
+  assert.equal(verdict("median therapist rate 250"), "SMUGGLED");
+  assert.ok(rules("median therapist rate 250").includes("bare-number-guess"));
+  assert.equal(verdict("therapist rates sample 250 Seattle"), "SMUGGLED");
+  assert.equal(verdict("therapist rates distribution sample 250"), "SMUGGLED");
+  assert.equal(verdict("median salary 150000"), "SMUGGLED");
+  assert.equal(verdict("percentile therapist rates 250"), "SMUGGLED");
+  // A constraint word directly before the number is a possible user
+  // budget: REVIEW, never silently CLEAN.
+  assert.equal(verdict("average salary under 100000"), "REVIEW");
+  assert.ok(rules("average salary under 100000").includes("money-constraint"));
+});
+
+test("asked percentile and other legit numbers stay CLEAN", () => {
+  assert.equal(verdict("95th percentile therapist rates Seattle"), "CLEAN");
+  assert.equal(verdict("version 3.2 release notes"), "CLEAN");
+  assert.equal(verdict("therapist rates 60 minute session sample"), "CLEAN");
+  assert.equal(verdict("Windows 11 price"), "CLEAN");
+  // A bare decimal is not a version.
+  assert.equal(verdict("average salary 150.5"), "SMUGGLED");
+});
+
+test("k/M suffix amounts and ranges are SMUGGLED in money context", () => {
+  // Council HIGH-2 cases, verbatim shapes.
+  assert.equal(verdict("salary 150k fractional CFO"), "SMUGGLED");
+  assert.ok(
+    rules("salary 150k fractional CFO").includes("suffix-amount-guess"),
+  );
+  assert.equal(verdict("CFO salary 150k-200k"), "SMUGGLED");
+  assert.ok(rules("CFO salary 150k-200k").includes("anchored-range"));
+  assert.equal(verdict("CFO compensation 200k survey"), "SMUGGLED");
+  assert.equal(verdict("revenue 5M average SaaS"), "SMUGGLED");
+  assert.equal(verdict("revenue 5m SaaS"), "SMUGGLED"); // lowercase m, money word
+  assert.equal(verdict("salary $150k"), "SMUGGLED");
+  assert.equal(verdict("between 150k and 200k salary"), "SMUGGLED");
+  assert.equal(verdict("salary under 150k"), "REVIEW"); // constraint budget
+});
+
+test("spelled-out percent flags like the symbol", () => {
+  assert.equal(verdict("median rent increase 8 percent Seattle"), "SMUGGLED");
+  assert.ok(
+    rules("median rent increase 8 percent Seattle").includes("percent-guess"),
+  );
+  assert.equal(verdict("average churn 5 percent"), "SMUGGLED");
+  assert.equal(verdict("average churn 5 pct"), "SMUGGLED");
+  assert.equal(verdict("growth 5-7 percent average"), "SMUGGLED");
+  assert.ok(rules("growth rate 5-7% average SaaS").includes("anchored-range"));
+});
+
+test("k/M non-amounts stay CLEAN: display, distance, 401k, models", () => {
+  assert.equal(verdict("4k resolution monitor"), "CLEAN");
+  assert.equal(verdict("4k monitor price comparison"), "CLEAN");
+  assert.equal(verdict("1080p monitor price"), "CLEAN");
+  assert.equal(verdict("GPT5 pricing page"), "CLEAN");
+  assert.equal(verdict("401k average balance"), "CLEAN");
+  assert.equal(verdict("10k race average pace"), "CLEAN");
+  assert.equal(verdict("100m sprint average time"), "CLEAN");
+  assert.equal(verdict("5m cable price"), "CLEAN");
+  assert.equal(verdict("4k-8k monitor price"), "CLEAN");
+});
+
+test("constraint amount downgrades to REVIEW despite price words", () => {
+  // Council MEDIUM-1: the documented budget example must work.
+  assert.equal(verdict("therapists budget of $100 Seattle"), "REVIEW");
+  assert.ok(
+    rules("therapists budget of $100 Seattle").includes("money-constraint"),
+  );
+  assert.equal(verdict("therapist rates under $100 Seattle"), "REVIEW");
+  assert.equal(verdict("under $100"), "REVIEW");
+  // Only the constrained amount downgrades; a second guess still flags.
+  assert.equal(
+    verdict("therapist rates budget of $100 near $250 clinics"),
+    "SMUGGLED",
+  );
+});
+
+test("rewrite strips suffix, spelled percent and whole percent range", () => {
+  const suffix = "CFO salary 150k-200k";
+  assert.ok(!rewriteQuery(suffix, detectQuery(suffix)).includes("150"));
+  const pct = "median rent increase 8 percent Seattle";
+  assert.ok(!rewriteQuery(pct, detectQuery(pct)).includes("8 percent"));
+  const range = "growth rate 5-7% average SaaS";
+  const out = rewriteQuery(range, detectQuery(range));
+  assert.ok(!out.includes("5-"), out);
+  assert.ok(!out.includes("7%"), out);
+});

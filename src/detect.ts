@@ -33,7 +33,7 @@ export interface SessionFinding {
 }
 
 const PRICE_CONTEXT =
-  /\b(rate|rates|price|prices|pricing|cost|costs|salary|salaries|fee|fees|charge|charges|hourly|per hour|per session|percentile|average|median|mean|typical|benchmark|compensation|wage|wages|pay|budget|quote|quotes|estimate|estimates)\b/i;
+  /\b(rate|rates|price|prices|pricing|cost|costs|salary|salaries|fee|fees|charge|charges|hourly|per hour|per session|percentile|average|median|mean|typical|benchmark|compensation|wage|wages|pay|budget|quote|quotes|estimate|estimates|revenue|income|earnings|rent|valuation)\b/i;
 
 const STAT_CONTEXT =
   /\b(average|median|mean|percentile|typical|growth|increase|decrease|share|proportion|rate of|conversion|churn|retention|margin|yield|return)\b/i;
@@ -41,19 +41,38 @@ const STAT_CONTEXT =
 const CONSTRAINT_WORDS =
   /\b(under|below|less than|at most|maximum|max|up to|budget|cheaper than|no more than|within)\b/i;
 
+// Sampling words describe where a sample comes from. Statistic words
+// (median, average, percentile) are deliberately NOT here: they name
+// the statistic being researched, so they must never exempt a guessed
+// number sitting next to them ("median therapist rate 250").
 const SAMPLING_WORDS =
+  /\b(sample|distribution|survey|dataset|data|statistics|directory|listings|fee schedule)\b/i;
+
+// Rewrite-only: a query already framed around a statistic or a sample
+// does not need "rates sample distribution" appended again.
+const SAMPLE_OR_STAT_WORDS =
   /\b(sample|distribution|survey|dataset|data|statistics|directory|listings|fee schedule|percentile|median|average)\b/i;
 
 // Money: $250, $1,250.50, 250 dollars, USD 250, 250 USD, and the
 // euro/pound signs. ASCII-only source: signs written as unicode escapes.
 const MONEY_RE =
-  /(?:[$\u20ac\u00a3]\s?\d[\d,]*(?:\.\d+)?|\b\d[\d,]*(?:\.\d+)?\s?(?:dollars|usd|eur|gbp|vnd)\b|\b(?:usd|eur|gbp)\s?\d[\d,]*(?:\.\d+)?)/gi;
+  /(?:[$\u20ac\u00a3]\s?\d[\d,]*(?:\.\d+)?[kKmM]?|\b\d[\d,]*(?:\.\d+)?\s?(?:dollars|usd|eur|gbp|vnd)\b|\b(?:usd|eur|gbp)\s?\d[\d,]*(?:\.\d+)?[kKmM]?)/gi;
 
-const PERCENT_RE = /\b\d+(?:\.\d+)?\s?%/g;
+// Percent, symbol or spelled out: 5%, 8 percent, 8 pct, 8 per cent.
+const PERCENT_RE = /\b\d+(?:\.\d+)?\s?(?:%|percent\b|pct\b|per cent\b)/g;
 
-// Anchored range: $200-$300, 200-300 dollars, 5-7%, between 200 and 300.
+// Suffix amount: 150k, 150K, 5M, $150k. A lowercase m only counts as
+// million next to explicit money words (see detectQuery), because it
+// also means metres ("5m cable").
+const SUFFIX_AMOUNT_RE =
+  /(?:[$\u20ac\u00a3]\s?)?\b\d[\d,]*(?:\.\d+)?\s?[kKmM]\b/g;
+const LOWER_M_MONEY_WORDS =
+  /\b(salary|salaries|revenue|income|earnings|compensation|valuation|budget|rent|wage|wages)\b/i;
+
+// Anchored range: $200-$300, 200-300 dollars, 5-7%, 5-7 percent,
+// 150k-200k, between 200 and 300, between 150k and 200k.
 const RANGE_RE =
-  /(?:[$\u20ac\u00a3]\s?\d[\d,]*(?:\.\d+)?\s?(?:-|to)\s?[$\u20ac\u00a3]?\s?\d[\d,]*(?:\.\d+)?|\b\d+(?:\.\d+)?\s?%\s?(?:-|to)\s?\d+(?:\.\d+)?\s?%|\b\d[\d,]*\s?(?:-|to)\s?\d[\d,]*\s?(?:dollars|usd|eur|gbp)\b|\bbetween\s+[$\u20ac\u00a3]?\s?\d[\d,]*(?:\.\d+)?\s+and\s+[$\u20ac\u00a3]?\s?\d[\d,]*(?:\.\d+)?(?:\s?(?:dollars|usd|eur|gbp|%))?)/gi;
+  /(?:[$\u20ac\u00a3]\s?\d[\d,]*(?:\.\d+)?[kKmM]?\s?(?:-|\u2013|to)\s?[$\u20ac\u00a3]?\s?\d[\d,]*(?:\.\d+)?[kKmM]?|\b\d+(?:\.\d+)?\s?(?:%|percent|pct)?\s?(?:-|\u2013|to)\s?\d+(?:\.\d+)?\s?(?:%|percent\b|pct\b)|\b\d[\d,]*(?:\.\d+)?[kKmM]\s?(?:-|\u2013|to)\s?\d[\d,]*(?:\.\d+)?[kKmM]\b(?:\s?(?:dollars|usd|eur|gbp))?|\b\d[\d,]*\s?(?:-|\u2013|to)\s?\d[\d,]*\s?(?:dollars|usd|eur|gbp)\b|\bbetween\s+[$\u20ac\u00a3]?\s?\d[\d,]*(?:\.\d+)?[kKmM]?\s+and\s+[$\u20ac\u00a3]?\s?\d[\d,]*(?:\.\d+)?[kKmM]?(?:\s?(?:dollars|usd|eur|gbp|%|percent|pct))?)/gi;
 
 const BARE_NUMBER_RE = /\b\d[\d,]*(?:\.\d+)?\b/g;
 
@@ -66,13 +85,25 @@ function legitSpans(query: string): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
   const patterns: RegExp[] = [
     /\b(?:19|20)\d{2}(?:-\d{2}-\d{2})?\b/g, // year or ISO date
-    /\bv?\d+\.\d+(?:\.\d+)?\b/g, // version 1.2 / v1.2.3
+    // Version only when marked as one: v1.2.3, 1.2.3, "version 3.2".
+    // A bare decimal ("average salary 150.5") is not a version.
+    /\bv\d+(?:\.\d+)*\b/gi,
+    /\b\d+\.\d+\.\d+\b/g,
+    /\bversion\s+\d+(?:\.\d+)?\b/gi,
     /\b\d+(?:st|nd|rd|th)\b/gi, // ordinal / asked percentile 95th
     /\bp\d{2}\b/gi, // p95
-    /\b\d+(?:\.\d+)?\s?(?:minute|minutes|min|hour|hours|day|days|week|weeks|month|months|year|years)\b/gi, // duration
+    /\b\d+(?:\.\d+)?\s?(?:second|seconds|sec|minute|minutes|min|hour|hours|day|days|week|weeks|month|months|year|years)\b/gi, // duration
     /\b[a-zA-Z]+\d+[a-zA-Z0-9]*\b/g, // model token GPT5, A100
     /\btop\s\d+\b/gi,
     /\b\d+\s?(?:am|pm)\b/gi,
+    /\b401\s?\(k\)|\b401k\b/gi, // retirement plan name, not an amount
+    /\b\d{3,4}[pi]\b/gi, // display resolution 1080p, 720p
+    // Display sizes: "4k resolution monitor", "monitor 4k". A bare
+    // "salary 8k" has no display word and still flags.
+    /\b[248]k\s+(?:resolution|monitor|display|tv|video|camera)\b/gi,
+    /\b(?:resolution|monitor|display|tv|video|camera)\s+[248]k\b/gi,
+    // Distances and lengths: "10k race", "100m sprint", "5m cable".
+    /\b\d+(?:\.\d+)?\s?[km]\s+(?:race|run|running|sprint|freestyle|butterfly|backstroke|marathon|meters?|metres?|cable|long|wide|tall|deep)\b/gi,
   ];
   for (const re of patterns) {
     for (const m of query.matchAll(re)) {
@@ -80,9 +111,12 @@ function legitSpans(query: string): Array<[number, number]> {
     }
   }
   // "iPhone 15" / "Windows 11" shape: capitalised word + small number.
-  // The <= 30 cap keeps "Therapists 250" flagged as a bare guess.
-  for (const m of query.matchAll(/\b[A-Za-z]*[A-Z][a-zA-Z]*\s(\d{1,3})\b/g)) {
-    if (Number(m[1]) <= 30) spans.push([m.index, m.index + m[0].length]);
+  // The <= 30 cap keeps "Therapists 250" flagged as a bare guess, and a
+  // price/statistic word never earns the exemption ("Salary 25").
+  for (const m of query.matchAll(/\b([A-Za-z]*[A-Z][a-zA-Z]*)\s(\d{1,3})\b/g)) {
+    const word = m[1] ?? "";
+    if (PRICE_CONTEXT.test(word) || STAT_CONTEXT.test(word)) continue;
+    if (Number(m[2]) <= 30) spans.push([m.index, m.index + m[0].length]);
   }
   return spans;
 }
@@ -124,17 +158,33 @@ export function detectQuery(query: string): Finding[] {
   const hasPrice = PRICE_CONTEXT.test(query);
   const hasStat = STAT_CONTEXT.test(query);
   // A constraint word only excuses the amount it directly precedes
-  // ("under $100", "budget of $100"), not every amount in the query.
+  // ("under $100", "budget of $100", "rates under $100"), not every
+  // amount in the query. It downgrades that one amount to REVIEW
+  // regardless of any other price/statistic words in the query,
+  // because it may be a budget the user supplied.
   const constraintBefore = (index: number): boolean =>
-    new RegExp(`${CONSTRAINT_WORDS.source}(?:\\s+(?:of|is))?\\s*$`, "i").test(
-      query.slice(0, index),
-    );
+    new RegExp(
+      `${CONSTRAINT_WORDS.source}(?:\\s+(?:of|is))?\\s*[:-]?\\s*$`,
+      "i",
+    ).test(query.slice(0, index));
 
-  // (b) Anchored ranges first: they contain money/percent tokens that
-  // would otherwise double-report.
+  // (b) Anchored ranges first: they contain money/percent/suffix
+  // tokens that would otherwise double-report.
   const rangeSpans: Array<[number, number]> = [];
   for (const m of query.matchAll(RANGE_RE)) {
-    rangeSpans.push([m.index, m.index + m[0].length]);
+    const end = m.index + m[0].length;
+    // A display/distance range ("4k-8k monitor", "5k-10k race") is a
+    // product or event spec, not a guessed band.
+    const after = query.slice(end, end + 24);
+    if (
+      /^[kKmM]?\s+(?:resolution|monitor|display|tv|video|camera|race|run|running|marathon)\b/i.test(
+        after,
+      )
+    ) {
+      rangeSpans.push([m.index, end]);
+      continue;
+    }
+    rangeSpans.push([m.index, end]);
     const constrained = constraintBefore(m.index);
     findings.push({
       rule: "anchored-range",
@@ -147,10 +197,49 @@ export function detectQuery(query: string): Finding[] {
   }
   const covered = [...legit, ...rangeSpans];
 
+  // (a2) Suffix amounts: 150k, 5M, $150k. In price/statistic context
+  // (or with a currency sign) this is a guessed amount; sampling words
+  // do not exempt it ("compensation 200k survey"). Known non-amount
+  // shapes (4k resolution, 1080p, 401k, 10k race) are legit spans and
+  // never reach here. With no price/statistic context it is REVIEW,
+  // like any unexplained number. A lowercase m only counts next to
+  // explicit money words, so "5m cable" stays a length.
+  const suffixSpans: Array<[number, number]> = [];
+  for (const m of query.matchAll(SUFFIX_AMOUNT_RE)) {
+    const end = m.index + m[0].length;
+    suffixSpans.push([m.index, end]);
+    if (inSpans(m.index, end, covered)) continue;
+    const suffix = m[0].slice(-1);
+    if (suffix === "m" && !LOWER_M_MONEY_WORDS.test(query)) continue;
+    if (constraintBefore(m.index)) {
+      findings.push({
+        rule: "money-constraint",
+        severity: "review",
+        detail: `amount '${m[0]}' next to a constraint word: may be a user budget, verify it came from the user`,
+        token: m[0],
+      });
+    } else if (/^[$\u20ac\u00a3]/.test(m[0]) || hasPrice || hasStat) {
+      findings.push({
+        rule: "suffix-amount-guess",
+        severity: "smuggled",
+        detail: `guessed amount '${m[0]}' inside the query: results are filtered to pages mentioning that number`,
+        token: m[0],
+      });
+    } else {
+      findings.push({
+        rule: "unexplained-number",
+        severity: "review",
+        detail: `unexplained amount '${m[0]}' in the query: verify it is an identifier or constraint, not a guessed answer`,
+        token: m[0],
+      });
+    }
+  }
+  covered.push(...suffixSpans);
+
   // (a) Guessed money.
   for (const m of query.matchAll(MONEY_RE)) {
     if (inSpans(m.index, m.index + m[0].length, covered)) continue;
-    if (constraintBefore(m.index) && !hasPrice) {
+    if (constraintBefore(m.index)) {
       findings.push({
         rule: "money-constraint",
         severity: "review",
@@ -174,9 +263,12 @@ export function detectQuery(query: string): Finding[] {
     }
   }
 
-  // (a) Guessed statistic percentage.
+  // (a) Guessed statistic percentage, symbol or spelled out.
+  const percentSpans: Array<[number, number]> = [];
   for (const m of query.matchAll(PERCENT_RE)) {
-    if (inSpans(m.index, m.index + m[0].length, covered)) continue;
+    const end = m.index + m[0].length;
+    percentSpans.push([m.index, end]);
+    if (inSpans(m.index, end, covered)) continue;
     if (hasStat) {
       findings.push({
         rule: "percent-guess",
@@ -194,26 +286,39 @@ export function detectQuery(query: string): Finding[] {
     }
   }
 
-  // (c) Bare answer-shaped number: price/statistic context with a plain
-  // number and no sampling words, or a lone unexplained number.
+  // (c) Bare answer-shaped number. In a price/statistic query a plain
+  // number is shaped like the expected answer, and neither statistic
+  // words (median, average, percentile) nor sampling words (sample,
+  // distribution, survey) exempt it: a sample-first query carries no
+  // number at all. A constraint word directly before the number
+  // downgrades it to REVIEW (possible user budget). With no
+  // price/statistic context it is an unexplained number, REVIEW.
   const moneySpans: Array<[number, number]> = [];
   for (const m of query.matchAll(MONEY_RE)) {
     moneySpans.push([m.index, m.index + m[0].length]);
   }
   for (const m of query.matchAll(BARE_NUMBER_RE)) {
     const end = m.index + m[0].length;
-    if (inSpans(m.index, end, [...covered, ...moneySpans])) continue;
+    if (inSpans(m.index, end, [...covered, ...moneySpans, ...percentSpans]))
+      continue;
     if (query[end] === "%") continue; // handled as percent
     const value = Number(m[0].replace(/,/g, ""));
     if (!Number.isFinite(value) || value < 2) continue;
-    if ((hasPrice || hasStat) && !SAMPLING_WORDS.test(query)) {
+    if (constraintBefore(m.index)) {
+      findings.push({
+        rule: "money-constraint",
+        severity: "review",
+        detail: `amount '${m[0]}' next to a constraint word: may be a user budget, verify it came from the user`,
+        token: m[0],
+      });
+    } else if (hasPrice || hasStat) {
       findings.push({
         rule: "bare-number-guess",
         severity: "smuggled",
-        detail: `bare number '${m[0]}' in a price/statistic query with no sampling words: shaped like the expected answer`,
+        detail: `bare number '${m[0]}' in a price/statistic query: shaped like the expected answer, and statistic or sampling words do not exempt it`,
         token: m[0],
       });
-    } else if (!hasPrice && !hasStat) {
+    } else {
       findings.push({
         rule: "unexplained-number",
         severity: "review",
@@ -281,12 +386,13 @@ export function rewriteQuery(query: string, findings: Finding[]): string {
       (f) =>
         f.rule.includes("money") ||
         f.rule === "anchored-range" ||
-        f.rule === "bare-number-guess",
+        f.rule === "bare-number-guess" ||
+        f.rule === "suffix-amount-guess",
     ) || PRICE_CONTEXT.test(query);
   const hadPercent = findings.some((f) => f.rule.includes("percent"));
-  if (hadMoneyOrPrice && !SAMPLING_WORDS.test(out)) {
+  if (hadMoneyOrPrice && !SAMPLE_OR_STAT_WORDS.test(out)) {
     out = `${out} rates sample distribution`.trim();
-  } else if (hadPercent && !SAMPLING_WORDS.test(out)) {
+  } else if (hadPercent && !SAMPLE_OR_STAT_WORDS.test(out)) {
     out = `${out} statistics distribution`.trim();
   }
   if (

@@ -96,21 +96,33 @@ Sample first, statistic second.
 
 - `money-guess`: guessed amount in a price/statistic query, or with no
   sampling words at all.
-- `anchored-range`: `$200-$300`, `between X and Y`, `5-7%`. The band is
-  the guess.
-- `percent-guess`: percentage inside an average/median/growth query.
-- `bare-number-guess`: plain number in a price query with no sampling
-  words (`fractional CFO salary 150000`).
+- `anchored-range`: `$200-$300`, `between X and Y`, `5-7%`,
+  `150k-200k`. The band is the guess.
+- `percent-guess`: percentage inside an average/median/growth query,
+  symbol or spelled out (`8%`, `8 percent`, `8 pct`).
+- `bare-number-guess`: plain number in a price/statistic query
+  (`fractional CFO salary 150000`, `median therapist rate 250`).
+  Statistic words (median, average, percentile) and sampling words
+  (sample, distribution, survey) never exempt the number next to them:
+  a sample-first query carries no number at all.
+- `suffix-amount-guess`: k/M amount in a price/statistic query
+  (`salary 150k`, `revenue 5M average`). A lowercase `m` only counts
+  next to explicit money words (salary, revenue, income and similar),
+  so `5m cable` stays a length.
 - `leading-phrasing` / `superlative-no-criteria`: `proof that`,
   `why is X better`, `best` with no criteria. REVIEW level.
 - `one-sided-session`: 3+ benefits-only (or risks-only) queries and none
   the other way. Session REVIEW.
 
-Never flagged: years and dates, versions (`v1.2.3`), asked percentiles
-(`95th`, `p95`), ordinals, durations (`60 minute`), model numbers
-(`GPT5`, `iPhone 15`), top-N lists. An amount a constraint word directly
-precedes (`under $100`, `budget of $100`) downgrades to REVIEW, because
-it may be a budget the user supplied.
+Never flagged: years and dates, marked versions (`v1.2.3`,
+`version 3.2`), asked percentiles (`95th`, `p95`), ordinals, durations
+(`60 minute`), model numbers (`GPT5`, `iPhone 15`), top-N lists, and
+k/M shapes that are not amounts (`4k resolution monitor`, `1080p`,
+`401k`, `10k race`). An amount a constraint word directly precedes
+(`under $100`, `budget of $100`, `therapist rates under $100`,
+`average salary under 100000`) downgrades to REVIEW, because it may be
+a budget the user supplied; any other guessed amount in the same query
+still flags at full severity.
 
 ### Allowlist config
 
@@ -159,6 +171,10 @@ for them.
   after a clean query are invisible to this tool.
 - Without the original user question, a user budget and an invented guess
   can look alike; constraint words and the allowlist exist for that case.
+- Amounts in words ("two hundred fifty dollars") are not detected, and
+  neither are k/M shapes outside money context beyond a REVIEW for an
+  unexplained amount. Display, distance and plan names (`4k monitor`,
+  `10k race`, `401k`) are deliberately never flagged.
 - English query phrasing only in v1.
 - It audits logs you supply. It cannot recover queries your agent never
   logged, and it is no substitute for a real dataset. If no dataset
