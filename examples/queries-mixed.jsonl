@@ -1,0 +1,5 @@
+{"name": "web_search", "input": {"query": "Seattle therapist hourly rates survey data"}}
+{"tool": "search", "arguments": {"query": "Seattle therapists $250"}}
+{"name": "bash", "input": {"command": "ls"}}
+{"query": "therapists under $100 Seattle"}
+{"search_query": "CMS Medicare fee schedule 95th percentile therapist"}

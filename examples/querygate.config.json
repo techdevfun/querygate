@@ -1,0 +1,4 @@
+{
+  "allow": ["$100"],
+  "allowPatterns": ["\\bzip \\d{5}\\b"]
+}

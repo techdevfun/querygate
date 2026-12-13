@@ -1,0 +1,7 @@
+# Synthetic sample-first log, written for this demo.
+Seattle therapist hourly rates survey data 2026
+CMS Medicare therapist fee schedule 95th percentile
+FAIR Health Seattle psychotherapy rate distribution
+therapist session fees Seattle directory listings sample
+Node.js v22 release notes 2026
+iPhone 15 price history

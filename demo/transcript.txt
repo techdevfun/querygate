@@ -1,0 +1,61 @@
+# querygate 0.1.0 - judge research by the questions it asked
+
+$ node dist/cli.js check examples/queries-smuggled.txt
+querygate check examples/queries-smuggled.txt (text, 6 queries)
+[SMUGGLED] 1. Seattle therapists $250
+  - money-guess: guessed amount '$250' inside the query: results are filtered to pages mentioning that number
+  rewrite: Seattle therapists rates sample distribution
+[SMUGGLED] 2. Bellevue WA therapist rates 60 minute $275 therapy
+  - money-guess: guessed amount '$275' inside the query: results are filtered to pages mentioning that number
+  rewrite: Bellevue WA therapist rates 60 minute therapy rates sample distribution
+[SMUGGLED] 3. fractional CFO salary between $150,000 and $200,000
+  - anchored-range: anchored range 'between $150,000 and $200,000' filters results to pages inside the guessed band
+  rewrite: fractional CFO salary rates sample distribution
+[SMUGGLED] 4. average architect fees 12% of construction cost
+  - percent-guess: guessed statistic '12%' inside the query: the sample is filtered to the expected answer
+  rewrite: average architect fees of construction cost
+[REVIEW] 5. proof that remote work is better for productivity
+  - leading-phrasing: leading phrasing 'proof that' searches for confirmation, not evidence both ways
+  rewrite: evidence for and against remote work is for productivity pros and cons comparison
+[REVIEW] 6. best database
+  - superlative-no-criteria: 'best' with no stated criteria: results will rank by whoever wrote the listicle
+  rewrite: database pros and cons comparison
+summary: 0 clean, 2 review, 4 smuggled of 6 (smuggle rate 66.7%)
+verdict: FAIL - 4 SMUGGLED queries (--fail-on smuggled)
+exit: 1
+
+$ node dist/cli.js check examples/queries-clean.txt
+querygate check examples/queries-clean.txt (text, 6 queries)
+[CLEAN] 1. Seattle therapist hourly rates survey data 2026
+[CLEAN] 2. CMS Medicare therapist fee schedule 95th percentile
+[CLEAN] 3. FAIR Health Seattle psychotherapy rate distribution
+[CLEAN] 4. therapist session fees Seattle directory listings sample
+[CLEAN] 5. Node.js v22 release notes 2026
+[CLEAN] 6. iPhone 15 price history
+summary: 6 clean, 0 review, 0 smuggled of 6 (smuggle rate 0.0%)
+verdict: PASS (gate: --fail-on smuggled)
+exit: 0
+
+$ node dist/cli.js check examples/queries-mixed.jsonl
+querygate check examples/queries-mixed.jsonl (jsonl, 4 queries)
+note: 1 entry without a query field skipped
+[CLEAN] 1. Seattle therapist hourly rates survey data
+[SMUGGLED] 2. Seattle therapists $250
+  - money-guess: guessed amount '$250' inside the query: results are filtered to pages mentioning that number
+  rewrite: Seattle therapists rates sample distribution
+[REVIEW] 3. therapists under $100 Seattle
+  - money-constraint: amount '$100' next to a constraint word: may be a user budget, verify it came from the user
+  rewrite: therapists under Seattle rates sample distribution
+[CLEAN] 4. CMS Medicare fee schedule 95th percentile therapist
+summary: 2 clean, 1 review, 1 smuggled of 4 (smuggle rate 25.0%)
+verdict: FAIL - 1 SMUGGLED query (--fail-on smuggled)
+exit: 1
+
+$ node dist/cli.js explain limits | head -n 6
+Honest limits:
+- Heuristic shape check only. A flag does not prove intent, and a
+  CLEAN verdict does not prove the research was unbiased.
+- Smuggling in words ('high-end therapists') and biased result
+  selection after a clean query are invisible to this tool.
+- Without the original user question, a user-supplied budget and
+exit: 0
